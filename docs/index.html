@@ -4,22 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bayesian optimization demo</title>
-  <meta name="description" content="Replay three search methods looking for the best of 1,000 points in 128 dimensions.">
+  <meta name="description" content="Watch Bayesian optimization search a curve in 2 dimensions, then replay three search methods looking for the best of 1,000 points in 128 dimensions.">
   <link rel="icon" href="data:,">
   <style>
-    :root { color-scheme: light dark; --text: #1c1c1c; --soft: #5f5f5f; --line: #e4e4e4; --link: #1a4fb4; --page: #ffffff; --GP: #257de0; --Thompson: #f47230; --GreedySeq: #00b894; }
+    :root { color-scheme: light dark; --text: #1c1c1c; --soft: #5f5f5f; --line: #e4e4e4; --link: #1a4fb4; --page: #ffffff; --GP: #257de0; --Thompson: #f47230; --GreedySeq: #00b894; --mark: #257de0; --pick: #f47230; }
     @media (prefers-color-scheme: dark) {
-      :root { --text: #ececec; --soft: #a3a3a3; --line: #333333; --link: #8fb4ff; --page: #151515; --GP: #338ced; --Thompson: #e76624; --GreedySeq: #00a888; }
+      :root { --text: #ececec; --soft: #a3a3a3; --line: #333333; --link: #8fb4ff; --page: #151515; --GP: #338ced; --Thompson: #e76624; --GreedySeq: #00a888; --mark: #338ced; --pick: #e76624; }
     }
     body { margin: 0; background: var(--page); color: var(--text); font: 17px/1.6 Georgia, "Times New Roman", serif; }
     main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem; }
     h1 { font-size: 1.8rem; line-height: 1.2; }
+    h2 { font-size: 1.35rem; line-height: 1.3; margin-top: 3rem; }
     a { color: var(--link); }
     .controls, table, footer { font: 0.9rem/1.6 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
     button { font: inherit; padding: 0.35rem 0.9rem; }
     #chart { position: relative; margin: 1rem 0; }
     canvas { display: block; width: 100%; height: 340px; }
+    #curve { height: auto; margin: 1rem 0; }
     #tip { position: absolute; pointer-events: none; padding: 0.3rem 0.6rem; background: var(--page); border: 1px solid var(--line); font: 0.8rem system-ui, sans-serif; white-space: nowrap; }
     .scroll { overflow-x: auto; margin: 1rem 0 1.5rem; }
     table { border-collapse: collapse; width: 100%; }
@@ -32,7 +34,27 @@
 <body>
 <main>
   <a href="https://kalche.github.io/">Kalyan Cherukuri</a>
-  <h1>Finding the best of 1,000 points on a budget</h1>
+  <h1>Bayesian optimization</h1>
+
+  <h2>In 2 dimensions: finding the top of a hidden curve</h2>
+  <p>
+    The gray curve is hidden from the search. Each look reveals one point on it.
+    The blue line is the model's guess, and the blue band is how unsure it is.
+    The next look goes wherever the top of the band is highest.
+  </p>
+  <div class="controls">
+    <button id="look">Look</button>
+    <button id="reset">Start over</button>
+  </div>
+  <canvas id="curve" width="1200" height="600" role="img" aria-label="Hidden curve, the model's guess, and the points looked at"></canvas>
+  <p id="curveResult" aria-live="polite"></p>
+  <p>
+    This runs live in your browser. It uses the repo's test function in 2
+    dimensions, where the sphere is a circle, and the chart goes once around it.
+    There is only one evaluator here.
+  </p>
+
+  <h2>In 128 dimensions: finding the best of 1,000 points on a budget</h2>
   <p>
     Each point sits on a sphere in 128 dimensions and has a hidden height. A
     search can pay any of 100 evaluators for a noisy reading of one point.
@@ -63,7 +85,7 @@
   </p>
 
   <footer>
-    These are recorded runs of
+    The 128-dimension results are recorded runs of
     <a href="https://github.com/KalChe/BayesianSim">MultiFidelityBO.py</a> with
     its default settings, replayed here. Every trial uses a new random set of
     points. The chart shows true heights, while the methods only saw noisy
@@ -72,6 +94,101 @@
   </footer>
 </main>
 
+<!-- 2 dimensions: runs live -->
+<script type="module">
+const $ = id => document.getElementById(id);
+const DEGREES = [...Array(360).keys()];
+const NOISE = 0.2, SPREAD = 20, WIDTH = 0.4;  // noise per look, and the model's settings
+
+// The hidden curve: five bumps plus a gentle wave.
+const BUMPS = [[137.43, 50, 0.6], [280.64, 40, 0.5], [109.31, 30, 0.4], [190.02, 20, 0.3], [325.6, 10, 0.2]];  // angle, height, width
+function hidden(deg) {
+  const r = deg * Math.PI / 180;
+  let y = 2 * Math.sin(Math.cos(r) + Math.sin(r));
+  for (const [angle, height, width] of BUMPS) {
+    const distance = Math.acos(Math.cos(r - angle * Math.PI / 180));
+    y += height * Math.exp(-(distance ** 2) / width ** 2);
+  }
+  return y;
+}
+
+// Nearby angles should have similar heights.
+const similar = (a, b) => SPREAD ** 2 * Math.exp((Math.cos((a - b) * Math.PI / 180) - 1) / WIDTH ** 2);
+
+// Solve A x = b by elimination.
+function solve(A, b) {
+  const M = A.map((row, i) => [...row, b[i]]), n = b.length;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    if (i === j) continue;
+    const f = M[j][i] / M[i][i];
+    for (let k = i; k <= n; k++) M[j][k] -= f * M[i][k];
+  }
+  return M.map((row, i) => row[n] / row[i]);
+}
+
+// Gaussian process: the guess and uncertainty at every angle.
+function model() {
+  const average = looks.reduce((sum, l) => sum + l.y, 0) / looks.length;
+  const K = looks.map((a, i) => looks.map((b, j) => similar(a.x, b.x) + (i === j ? NOISE ** 2 : 0)));
+  return DEGREES.map(x => {
+    const k = looks.map(l => similar(l.x, x)), w = solve(K, k);
+    return {
+      mean: average + w.reduce((sum, wi, i) => sum + wi * (looks[i].y - average), 0),
+      std: Math.sqrt(Math.max(0, SPREAD ** 2 - w.reduce((sum, wi, i) => sum + wi * k[i], 0))),
+    };
+  });
+}
+
+let looks, guess;
+
+function look() {
+  // First look is random. After that, go where guess + uncertainty is highest.
+  let x = Math.floor(Math.random() * 360);
+  if (guess) x = DEGREES.reduce((a, b) => guess[b].mean + guess[b].std > guess[a].mean + guess[a].std ? b : a);
+  looks.push({ x, y: hidden(x) + NOISE * (Math.random() + Math.random() + Math.random() - 1.5) * 2 });
+  guess = model();
+  draw();
+}
+
+function reset() {
+  looks = []; guess = null;
+  draw();
+}
+
+function draw() {
+  const ctx = $("curve").getContext("2d"), color = name => getComputedStyle(document.documentElement).getPropertyValue(name);
+  const px = x => x / 359 * 1200, py = y => 480 - y * 6;
+  const line = (f, c) => {
+    ctx.beginPath(); DEGREES.forEach(x => ctx.lineTo(px(x), py(f(x))));
+    ctx.strokeStyle = c; ctx.lineWidth = 4; ctx.stroke();
+  };
+  ctx.clearRect(0, 0, 1200, 600);
+  if (guess) {
+    ctx.beginPath();
+    DEGREES.forEach(x => ctx.lineTo(px(x), py(guess[x].mean + guess[x].std)));
+    [...DEGREES].reverse().forEach(x => ctx.lineTo(px(x), py(guess[x].mean - guess[x].std)));
+    ctx.fillStyle = color("--mark"); ctx.globalAlpha = 0.2; ctx.fill(); ctx.globalAlpha = 1;
+  }
+  line(hidden, "#999");
+  if (guess) line(x => guess[x].mean, color("--mark"));
+  looks.forEach((l, i) => {
+    ctx.beginPath(); ctx.arc(px(l.x), py(l.y), 11, 0, 7);
+    ctx.fillStyle = color(i === looks.length - 1 ? "--pick" : "--text"); ctx.fill();
+  });
+
+  const top = Math.max(...DEGREES.map(hidden)), best = Math.max(...looks.map(l => hidden(l.x)));
+  $("curveResult").textContent = looks.length
+    ? `Looks: ${looks.length}. Best height found: ${best.toFixed(1)} of ${top.toFixed(1)}. The orange dot is the latest look.`
+    : "Press Look to start.";
+}
+
+$("look").onclick = look;
+$("reset").onclick = reset;
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+reset();
+</script>
+
+<!-- 128 dimensions: replays recorded runs -->
 <script src="runs.js"></script>
 <script>
 const $ = id => document.getElementById(id);
