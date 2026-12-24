@@ -1,6 +1,6 @@
 # Bayesian Optimization
 
-[Try the demo](https://kalche.github.io/BayesianSim/): watch the search find the top of a hidden curve in your browser. Its code is in `docs/`.
+[Try the demo](https://kalche.github.io/BayesianSim/): replay the three methods below over 50 recorded trials. Its code is in `docs/`.
 
 This repo contains a simple simulation framework for cost-aware black box optimization with multiple noisy evaluators. The goal is to find high-value points on the unit n-dimensional sphere when evaluations have different costs and noise levels.
 
